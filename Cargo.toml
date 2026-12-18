@@ -1,0 +1,12 @@
+[workspace]
+members = ["runes-tui", "runes-chatgpt", "runes-openrouter"]
+resolver = "2"
+
+[workspace.dependencies]
+runes-protocol = { git = "https://github.com/The-Terrans/runes.git", branch = "main" }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
