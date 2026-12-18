@@ -56,3 +56,8 @@ cargo test --workspace --config 'patch."https://github.com/The-Terrans/runes.git
 `.github/workflows/ci.yml` and `.github/workflows/release.yml` use a repository secret named
 `RUNES_REPO_TOKEN` (a read-only token for `The-Terrans/runes`) so Cargo can fetch `runes-protocol`
 in CI.
+
+## TODO
+
+- [ ] Replace `RUNES_REPO_TOKEN` with a fine-grained PAT scoped to read-only Contents access on
+  `The-Terrans/runes` (currently uses a broad `gh` CLI token with `repo` and `workflow` scopes).
