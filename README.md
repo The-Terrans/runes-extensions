@@ -22,12 +22,12 @@ cargo install --locked --path runes-openrouter
 cargo install --locked --path runes-chatgpt
 ```
 
-Alternatively, download the [latest published release](https://github.com/The-Terrans/runes-extensions/releases/latest)
+Alternatively, download the [latest published release](https://github.com/The-Terrans/runes-releases/releases/latest)
 (static Linux x86_64 binaries) into `~/.local/bin`:
 
 ```sh
 mkdir -p ~/.local/bin
-gh release download --repo The-Terrans/runes-extensions --pattern 'runes-extensions-x86_64-unknown-linux-musl.tar.gz' -O - \
+curl -fsSL https://github.com/The-Terrans/runes-releases/releases/latest/download/runes-extensions-x86_64-unknown-linux-musl.tar.gz \
   | tar -xz -C ~/.local/bin --strip-components=1 \
       runes-extensions-x86_64-unknown-linux-musl/runes-tui \
       runes-extensions-x86_64-unknown-linux-musl/runes-openrouter \
@@ -56,8 +56,3 @@ cargo test --workspace --config 'patch."https://github.com/The-Terrans/runes.git
 `.github/workflows/ci.yml` and `.github/workflows/release.yml` use a repository secret named
 `RUNES_REPO_TOKEN` (a read-only token for `The-Terrans/runes`) so Cargo can fetch `runes-protocol`
 in CI.
-
-## TODO
-
-- [ ] Replace `RUNES_REPO_TOKEN` with a fine-grained PAT scoped to read-only Contents access on
-  `The-Terrans/runes` (currently uses a broad `gh` CLI token with `repo` and `workflow` scopes).
