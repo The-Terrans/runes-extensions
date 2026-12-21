@@ -84,6 +84,13 @@ impl Editor {
         self.browsing = None;
     }
 
+    /// Replace byte range `start..end` with `replacement` and place the cursor at its end.
+    pub fn replace_range(&mut self, start: usize, end: usize, replacement: &str) {
+        self.text.replace_range(start..end, replacement);
+        self.cursor = start + replacement.len();
+        self.browsing = None;
+    }
+
     /// Take the text for sending, remember it in history, and reset.
     pub fn take(&mut self) -> String {
         let text = std::mem::take(&mut self.text);

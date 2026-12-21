@@ -1,6 +1,7 @@
 //! Full-screen terminal UI over the runes UI protocol.
 
 pub mod app;
+mod complete;
 mod input;
 #[cfg(test)]
 mod login_tests;

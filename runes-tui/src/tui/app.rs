@@ -1,11 +1,13 @@
 //! TUI state and key handling. No terminal I/O here, so it is unit-testable.
 
 use std::collections::VecDeque;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::Value;
 
+use super::complete;
 use super::input::Editor;
 use super::wrap::sanitize;
 use runes_protocol::ui::{CommandInfo, Event, Hello, Outcome, Running, ToolState as WireState};
@@ -122,6 +124,11 @@ pub struct App {
     pub hello: Option<Hello>,
     /// Extension `/commands`, from `hello`.
     pub commands: Vec<CommandInfo>,
+    /// Active input autocomplete popup for `/` commands or `@file` paths.
+    pub completion: Option<complete::Popup>,
+    /// Set by `Esc` while the popup is open; cleared on the next text edit or `Tab`.
+    completion_dismissed: bool,
+    file_cache: complete::FileCache,
 }
 
 impl App {
@@ -140,6 +147,9 @@ impl App {
             pending: VecDeque::new(),
             hello: None,
             commands: Vec::new(),
+            completion: None,
+            completion_dismissed: false,
+            file_cache: complete::FileCache::default(),
         }
     }
 
@@ -194,6 +204,7 @@ impl App {
             Event::Hello(h) => {
                 self.commands = h.commands.clone();
                 self.hello = Some(h);
+                self.refresh_completion();
             }
             Event::Snapshot(snap) => {
                 self.load_history(&snap.messages);
@@ -272,6 +283,7 @@ impl App {
 
     /// `ui/confirm` or `ui/select` from an extension. Answer with `Action::Answer`.
     pub fn question(&mut self, id: u64, from: String, request: Question) {
+        self.completion = None;
         self.entries
             .push(Entry::Question(question_text(&from, &request)));
         self.pending.push_back(Pending {
@@ -356,33 +368,116 @@ impl App {
                     return Action::Quit;
                 }
                 self.editor.clear();
+                self.completion = None;
+                self.completion_dismissed = false;
             }
             KeyCode::Char('d') if ctrl => {
                 if self.editor.is_empty() {
                     return Action::Quit;
                 }
                 self.editor.delete();
+                self.completion_dismissed = false;
+                self.refresh_completion();
             }
             KeyCode::Esc if busy => return Action::Cancel,
-            KeyCode::Enter if alt || shift => self.editor.insert("\n"),
-            KeyCode::Char('j') if ctrl => self.editor.insert("\n"),
+            KeyCode::Esc if self.completion.is_some() => {
+                self.completion = None;
+                self.completion_dismissed = true;
+            }
+            KeyCode::Tab => {
+                if self.completion.is_some() {
+                    return self.accept_completion(false);
+                }
+                self.completion_dismissed = false;
+                self.refresh_completion();
+                if self
+                    .completion
+                    .as_ref()
+                    .is_some_and(|p| p.items.len() == 1)
+                {
+                    return self.accept_completion(false);
+                }
+            }
+            KeyCode::Up if self.completion.is_some() => {
+                if let Some(p) = self.completion.as_mut() {
+                    p.up();
+                }
+            }
+            KeyCode::Down if self.completion.is_some() => {
+                if let Some(p) = self.completion.as_mut() {
+                    p.down();
+                }
+            }
+            KeyCode::Enter if alt || shift => {
+                self.editor.insert("\n");
+                self.completion_dismissed = false;
+                self.refresh_completion();
+            }
+            KeyCode::Char('j') if ctrl => {
+                self.editor.insert("\n");
+                self.completion_dismissed = false;
+                self.refresh_completion();
+            }
+            KeyCode::Enter if self.completion.is_some() => return self.accept_completion(true),
             KeyCode::Enter => return self.submit(),
-            KeyCode::Char('a') if ctrl => self.editor.home(),
-            KeyCode::Char('e') if ctrl => self.editor.end(),
-            KeyCode::Char('u') if ctrl => self.editor.clear(),
-            KeyCode::Char('w') if ctrl => self.editor.delete_word(),
+            KeyCode::Char('a') if ctrl => {
+                self.editor.home();
+                self.refresh_completion();
+            }
+            KeyCode::Char('e') if ctrl => {
+                self.editor.end();
+                self.refresh_completion();
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.editor.clear();
+                self.completion = None;
+                self.completion_dismissed = false;
+            }
+            KeyCode::Char('w') if ctrl => {
+                self.editor.delete_word();
+                self.completion_dismissed = false;
+                self.refresh_completion();
+            }
             KeyCode::Char(c) if !ctrl && !alt => {
                 let mut buf = [0u8; 4];
                 self.editor.insert(c.encode_utf8(&mut buf));
+                self.completion_dismissed = false;
+                self.refresh_completion();
             }
-            KeyCode::Backspace => self.editor.backspace(),
-            KeyCode::Delete => self.editor.delete(),
-            KeyCode::Left => self.editor.left(),
-            KeyCode::Right => self.editor.right(),
-            KeyCode::Home => self.editor.home(),
-            KeyCode::End => self.editor.end(),
-            KeyCode::Up => self.editor.up(),
-            KeyCode::Down => self.editor.down(),
+            KeyCode::Backspace => {
+                self.editor.backspace();
+                self.completion_dismissed = false;
+                self.refresh_completion();
+            }
+            KeyCode::Delete => {
+                self.editor.delete();
+                self.completion_dismissed = false;
+                self.refresh_completion();
+            }
+            KeyCode::Left => {
+                self.editor.left();
+                self.refresh_completion();
+            }
+            KeyCode::Right => {
+                self.editor.right();
+                self.refresh_completion();
+            }
+            KeyCode::Home => {
+                self.editor.home();
+                self.refresh_completion();
+            }
+            KeyCode::End => {
+                self.editor.end();
+                self.refresh_completion();
+            }
+            KeyCode::Up => {
+                self.editor.up();
+                self.refresh_completion();
+            }
+            KeyCode::Down => {
+                self.editor.down();
+                self.refresh_completion();
+            }
             KeyCode::PageUp => self.page_up(),
             KeyCode::PageDown => self.page_down(),
             _ => {}
@@ -400,9 +495,55 @@ impl App {
             }
         }
         self.editor.insert(text);
+        self.completion_dismissed = false;
+        self.refresh_completion();
+    }
+
+    fn refresh_completion(&mut self) {
+        if self.completion_dismissed || !self.pending.is_empty() {
+            self.completion = None;
+            return;
+        }
+        let cwd = self.hello.as_ref().map(|h| Path::new(h.cwd.as_str()));
+        self.completion = complete::compute(
+            self.editor.text(),
+            self.editor.cursor(),
+            &self.commands,
+            cwd,
+            &mut self.file_cache,
+        );
+    }
+
+    fn accept_completion(&mut self, run_command: bool) -> Action {
+        let Some(popup) = self.completion.take() else {
+            return Action::None;
+        };
+        let Some(item) = popup.current().cloned() else {
+            return Action::None;
+        };
+        let kind = popup.kind;
+        let mut replacement = item.insert.clone();
+        let need_space = item.trailing_space
+            && !(run_command && kind == complete::Kind::Command)
+            && !self.editor.text()[popup.end..].starts_with(char::is_whitespace);
+        if need_space {
+            replacement.push(' ');
+        }
+        self.editor
+            .replace_range(popup.start, popup.end, &replacement);
+        self.completion_dismissed = false;
+        if kind == complete::Kind::Command && run_command {
+            return self.submit();
+        }
+        if item.keep_open {
+            self.refresh_completion();
+        }
+        Action::None
     }
 
     fn submit(&mut self) -> Action {
+        self.completion = None;
+        self.completion_dismissed = false;
         if self.editor.text().trim().is_empty() {
             return Action::None;
         }
@@ -914,5 +1055,108 @@ mod tests {
                 reply: Answer::Select(Some("openrouter/b".into())),
             }
         );
+    }
+
+    #[test]
+    fn slash_autocomplete_navigates_fills_with_tab_and_runs_with_enter() {
+        let mut app = App::new();
+        app.apply(Event::Hello(Hello {
+            session_id: "s1".into(),
+            session_path: "/tmp/s1.jsonl".into(),
+            model: "openrouter/free".into(),
+            cwd: "/tmp".into(),
+            protocol: 1,
+            commands: vec![
+                CommandInfo {
+                    name: "login".into(),
+                    description: "Sign in".into(),
+                    from: "runes".into(),
+                    args: Some("[provider]".into()),
+                },
+                CommandInfo {
+                    name: "model".into(),
+                    description: "Switch model".into(),
+                    from: "runes".into(),
+                    args: Some("[provider/model]".into()),
+                },
+            ],
+            tools: vec![],
+        }));
+
+        // Typing `/m` opens the popup; Tab fills `/model ` and closes it.
+        type_str(&mut app, "/m");
+        assert_eq!(
+            app.completion.as_ref().unwrap().current().unwrap().insert,
+            "/model"
+        );
+        assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
+        assert_eq!(app.editor.text(), "/model ");
+        assert!(app.completion.is_none());
+
+        // Clear, type `/`, navigate Down to `/tools`, press Enter to run immediately.
+        ctrl(&mut app, 'u');
+        type_str(&mut app, "/");
+        assert_eq!(
+            app.completion.as_ref().unwrap().current().unwrap().insert,
+            "/help"
+        );
+        press(&mut app, KeyCode::Down);
+        assert_eq!(
+            app.completion.as_ref().unwrap().current().unwrap().insert,
+            "/tools"
+        );
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::Slash(Slash::Tools));
+        assert!(app.completion.is_none());
+
+        // Esc dismisses the popup until Tab or another edit reopens it.
+        type_str(&mut app, "/lo");
+        assert!(app.completion.is_some());
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+        assert!(app.completion.is_none());
+        assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
+        assert_eq!(app.editor.text(), "/login ");
+    }
+
+    #[test]
+    fn file_autocomplete_drills_into_directories_and_inserts_files_without_submitting() {
+        let dir = std::env::temp_dir().join(format!("runes-app-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "").unwrap();
+
+        let mut app = App::new();
+        app.apply(Event::Hello(Hello {
+            session_id: "s1".into(),
+            session_path: "/tmp/s1.jsonl".into(),
+            model: "openrouter/free".into(),
+            cwd: dir.to_string_lossy().into(),
+            protocol: 1,
+            commands: vec![],
+            tools: vec![],
+        }));
+
+        type_str(&mut app, "check @sr");
+        assert_eq!(
+            app.completion.as_ref().unwrap().current().unwrap().insert,
+            "@src/"
+        );
+        // Accepting a directory keeps the popup open to pick inside it.
+        assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
+        assert_eq!(app.editor.text(), "check @src/");
+        assert!(app.completion.is_some());
+
+        // Enter inserts the file (does NOT submit the prompt yet).
+        type_str(&mut app, "ma");
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::None);
+        assert_eq!(app.editor.text(), "check @src/main.rs ");
+        assert!(app.completion.is_none());
+
+        // Next Enter submits the completed prompt.
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Submit("check @src/main.rs".into())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

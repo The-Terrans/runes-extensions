@@ -86,6 +86,7 @@ commands:
 
 keys:
   Enter          send
+  Tab            autocomplete /commands and @files
   Alt+Enter      new line (also Ctrl+J)
   Esc            stop the running turn
   Up / Down      move between lines, then earlier prompts

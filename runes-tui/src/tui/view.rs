@@ -7,9 +7,11 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
 use super::app::{App, Entry, Pending, Question, ToolState};
+use super::complete::{self, Popup};
 use super::wrap::{clip, width, wrap, wrap_cursor};
 
 const MAX_INPUT_ROWS: usize = 8;
+const MAX_COMPLETE_ROWS: usize = 8;
 const PROMPT: &str = "❯ ";
 
 fn dim() -> Style {
@@ -33,10 +35,29 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         input_lines.len().clamp(1, MAX_INPUT_ROWS) as u16 + 1
     };
+    let popup_height = if selecting {
+        0
+    } else {
+        app.completion
+            .as_ref()
+            .filter(|p| !p.items.is_empty())
+            .map(|p| {
+                // Reserve at least 1 row each for header, transcript, input, and footer.
+                let budget = (area.height as usize).saturating_sub(3 + bottom_height as usize);
+                if budget < 2 {
+                    0
+                } else {
+                    let rows = p.items.len().min(MAX_COMPLETE_ROWS).min(budget - 1);
+                    (rows + 1) as u16
+                }
+            })
+            .unwrap_or(0)
+    };
 
-    let [header, body, bottom, footer] = Layout::vertical([
+    let [header, body, completion_area, bottom, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
+        Constraint::Length(popup_height),
         Constraint::Length(bottom_height),
         Constraint::Length(1),
     ])
@@ -44,6 +65,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     draw_header(frame, header, app);
     draw_transcript(frame, body, app);
+    if popup_height > 0 {
+        if let Some(popup) = app.completion.as_ref() {
+            draw_completion(frame, completion_area, popup);
+        }
+    }
 
     if selecting {
         draw_select(frame, bottom, app.pending.front().unwrap());
@@ -75,6 +101,59 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     draw_footer(frame, footer, app);
+}
+
+fn draw_completion(frame: &mut Frame, area: Rect, popup: &Popup) {
+    let block = Block::new()
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let cols = inner.width as usize;
+    let visible = inner.height as usize;
+    let start = popup
+        .selected
+        .saturating_sub(visible / 2)
+        .min(popup.items.len().saturating_sub(visible));
+    let slice = &popup.items[start..(start + visible).min(popup.items.len())];
+    let label_width = slice
+        .iter()
+        .map(|i| width(&i.label))
+        .max()
+        .unwrap_or(0)
+        .min(cols.saturating_sub(4));
+
+    let lines: Vec<Line> = slice
+        .iter()
+        .enumerate()
+        .map(|(offset, item)| {
+            let i = start + offset;
+            let selected = i == popup.selected;
+            let lead = if selected { PROMPT } else { "  " };
+            let style = if selected {
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            let max_label = cols.saturating_sub(width(lead));
+            let label = clip(&item.label, max_label);
+            let mut spans = vec![Span::styled(format!("{lead}{label}"), style)];
+            if !item.detail.is_empty() {
+                let pad = label_width.saturating_sub(width(&label)) + 2;
+                let used = width(lead) + width(&label) + pad;
+                if cols > used + 4 {
+                    let detail = clip(&item.detail, cols - used);
+                    spans.push(Span::raw(" ".repeat(pad)));
+                    spans.push(Span::styled(detail, dim()));
+                }
+            }
+            Line::from(spans)
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 fn draw_select(frame: &mut Frame, area: Rect, q: &Pending) {
@@ -208,6 +287,16 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
         return;
     }
+    if let Some(popup) = app.completion.as_ref().filter(|p| !p.items.is_empty()) {
+        let hint = match popup.kind {
+            complete::Kind::Command => " Tab complete · Enter run · ↑↓ choose · Esc close",
+            complete::Kind::File => " Tab/Enter insert · ↑↓ choose · Esc close",
+        };
+        let text = clip(hint, area.width as usize);
+        let style = Style::new().fg(Color::Cyan);
+        frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
+        return;
+    }
     let text = if !app.scroll.follow {
         " scrolled up · PgDn to return to the bottom"
     } else if app.busy.is_some() {
@@ -289,4 +378,35 @@ pub fn transcript_lines(entries: &[Entry], cols: usize) -> Vec<Line<'static>> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::Terminal;
+
+    #[test]
+    fn draws_completion_popup_and_survives_tiny_terminals() {
+        let mut app = App::new();
+        app.key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(app.completion.is_some());
+
+        let mut term = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("/help"), "{screen}");
+        assert!(screen.contains("Tab complete"), "{screen}");
+
+        // Tiny terminal hides the popup cleanly without panicking.
+        let mut tiny = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        tiny.draw(|f| draw(f, &mut app)).unwrap();
+    }
 }
