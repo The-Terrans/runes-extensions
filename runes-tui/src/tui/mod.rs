@@ -56,6 +56,8 @@ enum SessionsRequest {
 enum Sent {
     Prompt,
     Command,
+    /// Read-only: an info reply must not mark a running turn as finished.
+    Info,
     Login,
     Clear,
     SessionsList(SessionsRequest),
@@ -135,6 +137,17 @@ impl Loop {
             }
             Incoming::Reply { id, result } => match (self.sent.remove(&id), result) {
                 (Some(Sent::Prompt), Err(e)) => app.refused(&e),
+                (Some(Sent::Info), result) => {
+                    let entry = match result {
+                        Ok(v) => match v["text"].as_str() {
+                            Some(text) => Entry::Notice(wrap::sanitize(text)),
+                            None => Entry::Error("Invalid /info reply".into()),
+                        },
+                        Err(e) => Entry::Error(wrap::sanitize(&e)),
+                    };
+                    app.entries.push(entry);
+                    app.scroll.follow = true;
+                }
                 (Some(kind @ (Sent::Command | Sent::Login)), r) => {
                     if matches!(kind, Sent::Login) {
                         app.clear_login();
@@ -267,14 +280,7 @@ impl Loop {
                         .join("\n");
                     app.entries.push(Entry::Notice(list));
                 }
-                Slash::Session => {
-                    if let Some(h) = &app.hello {
-                        app.entries.push(Entry::Notice(format!(
-                            "session {} · {}",
-                            h.session_id, h.session_path
-                        )));
-                    }
-                }
+                Slash::Info => self.send(method::COMMAND, json!({ "name": "info" }), Sent::Info),
                 Slash::Config => app.open_config_menu(),
                 Slash::Sessions(filter) => {
                     app.flash = Some("loading sessions…".into());

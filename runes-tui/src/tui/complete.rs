@@ -28,11 +28,15 @@ const SKIP_DIRS: &[&str] = &[
 const TUI_COMMANDS: &[(&str, Option<&str>, &str)] = &[
     ("help", None, "Show commands and keys"),
     ("tools", None, "List available tools"),
-    ("session", None, "Show session id and log path"),
     ("config", None, "Toggle UI settings (show thinking, etc.)"),
 ];
 
 const FALLBACK_ENGINE_COMMANDS: &[(&str, Option<&str>, &str)] = &[
+    (
+        "info",
+        None,
+        "Show session details, messages, tools and token usage",
+    ),
     ("sessions", None, "Browse and switch saved sessions"),
     ("new", None, "Start a new session"),
     ("rename", Some("<name>"), "Rename the current session"),
@@ -577,7 +581,9 @@ mod tests {
 
         let p = compute("/ses", 4, &[], &[], None, &mut cache).unwrap();
         let names: Vec<_> = p.items.iter().map(|i| i.insert.as_str()).collect();
-        assert!(names.contains(&"/session") && names.contains(&"/sessions"));
+        assert_eq!(names, ["/sessions"]);
+        let p = compute("/inf", 4, &[], &[], None, &mut cache).unwrap();
+        assert_eq!(p.items[0].insert, "/info");
     }
 
     #[test]

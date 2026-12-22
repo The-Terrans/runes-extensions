@@ -169,6 +169,38 @@ async fn sessions_browser_filters_toggles_scope_resumes_and_clears_old_state_on_
 }
 
 #[tokio::test]
+async fn info_is_read_only_during_a_turn() {
+    let (client, server) = UnixStream::pair().unwrap();
+    let (client, _incoming) = Client::start(client);
+    let mut ui = Loop {
+        client,
+        sent: HashMap::new(),
+        quit_by: None,
+    };
+    let mut app = App::new();
+    app.apply(Event::Hello(hello("s-cur", "example/model", "/proj/a")));
+    app.start_turn("in progress".into());
+    let started = app.busy;
+    app.paste("/info");
+    let action = app.key(key(KeyCode::Enter));
+    assert_eq!(action, Action::Slash(Slash::Info));
+    ui.act(&mut app, action);
+    let mut lines = BufReader::new(server).lines();
+    let req: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(req["method"], "command");
+    assert_eq!(req["params"], json!({"name":"info"}));
+    ui.on_incoming(
+        &mut app,
+        Incoming::Reply {
+            id: req["id"].as_u64().unwrap(),
+            result: Ok(json!({"text":"Session Info\nID: s-cur"})),
+        },
+    );
+    assert_eq!(app.busy, started);
+    assert!(matches!(app.entries.last(), Some(Entry::Notice(t)) if t.contains("ID: s-cur")));
+}
+
+#[tokio::test]
 async fn new_and_rename_send_expected_commands_and_guard_busy() {
     let (client, server) = UnixStream::pair().unwrap();
     let (client, _incoming) = Client::start(client);

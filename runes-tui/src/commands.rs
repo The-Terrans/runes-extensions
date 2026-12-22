@@ -9,7 +9,7 @@ pub enum Slash {
     Quit,
     Help,
     Tools,
-    Session,
+    Info,
     Config,
     Sessions(String),
     New,
@@ -38,7 +38,7 @@ pub fn parse(line: &str) -> Option<Slash> {
         "quit" | "q" | "exit" => Slash::Quit,
         "help" => Slash::Help,
         "tools" => Slash::Tools,
-        "session" => Slash::Session,
+        "info" => Slash::Info,
         "config" => Slash::Config,
         "sessions" => Slash::Sessions(args(line).to_string()),
         "new" => Slash::New,
@@ -91,7 +91,7 @@ runes starts it: run `runes --ui runes-tui`, or set { \"ui\": [\"runes-tui\"] } 
 ~/.runes/config.json and run `runes`. runes options (-m, -r, -c, -C) go to runes.
 
 commands:
-  /help  /tools  /session  /config   shown here, by runes-tui
+  /help  /tools  /config             shown here, by runes-tui
   /<name> [args]                     a command from runes or an extension; /help lists them
 
 keys:
@@ -119,6 +119,8 @@ mod tests {
             Some(Slash::Compact("keep the plan".into()))
         );
         assert_eq!(parse("  /q  "), Some(Slash::Quit));
+        assert_eq!(parse("/info"), Some(Slash::Info));
+        assert_eq!(parse("/session"), Some(Slash::Unknown("session".into())));
         assert_eq!(parse("/sessions"), Some(Slash::Sessions(String::new())));
         assert_eq!(
             parse("/sessions login "),
