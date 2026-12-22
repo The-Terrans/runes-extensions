@@ -1119,7 +1119,7 @@ dependencies = [
 
 [[package]]
 name = "runes-chatgpt"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "runes-openrouter"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1147,8 +1147,8 @@ dependencies = [
 
 [[package]]
 name = "runes-protocol"
-version = "0.6.0"
-source = "git+https://github.com/The-Terrans/runes.git?branch=main#47d03c678a76ec7dfe95b3fb311e38d6ec8a639d"
+version = "0.7.0"
+source = "git+https://github.com/The-Terrans/runes.git?branch=main#3e45f87f54e5c3091ecfb0da4304fce4514bf9bd"
 dependencies = [
  "serde",
  "serde_json",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "runes-tui"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "ratatui",
