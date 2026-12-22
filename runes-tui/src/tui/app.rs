@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::complete;
 use super::input::Editor;
+use super::sessions::{BrowserMode, ConfirmDelete, DeleteOpen, SessionBrowser, SessionSummary};
 use super::wrap::sanitize;
 use runes_protocol::provider::ThinkingLevel;
 use runes_protocol::ui::{
@@ -62,6 +63,10 @@ pub enum Action {
     },
     /// Persist updated UI settings (e.g. `show_thinking`) to `~/.runes/config.json`.
     SaveConfig,
+    /// Resume a saved session by exact id (from `/sessions`).
+    ResumeSession(String),
+    /// Delete a saved session by exact id (only after explicit user confirmation).
+    DeleteSession(String),
 }
 
 /// Interactive `/config` toggle menu state.
@@ -157,6 +162,8 @@ pub struct App {
     pub show_thinking: bool,
     /// Interactive `/config` toggle panel, when open.
     pub config_menu: Option<ConfigMenu>,
+    /// Interactive `/sessions` / `/delete` browser and confirmation panel, when open.
+    pub sessions: Option<SessionBrowser>,
 }
 
 impl App {
@@ -183,12 +190,50 @@ impl App {
             file_cache: complete::FileCache::default(),
             show_thinking: true,
             config_menu: None,
+            sessions: None,
         }
     }
 
     pub fn open_config_menu(&mut self) {
         self.completion = None;
+        self.sessions = None;
         self.config_menu = Some(ConfigMenu { selected: 0 });
+    }
+
+    pub fn open_sessions_browser(&mut self, items: Vec<SessionSummary>, filter: String) {
+        self.completion = None;
+        self.config_menu = None;
+        self.flash = None;
+        let cwd = self.hello.as_ref().map(|h| h.cwd.as_str());
+        self.sessions =
+            Some(SessionBrowser::new(BrowserMode::Browse, items, cwd).with_filter(filter));
+    }
+
+    pub fn open_sessions_delete(&mut self, items: Vec<SessionSummary>) {
+        self.completion = None;
+        self.config_menu = None;
+        self.flash = None;
+        let cwd = self.hello.as_ref().map(|h| h.cwd.as_str());
+        self.sessions = Some(SessionBrowser::new(BrowserMode::Delete, items, cwd));
+    }
+
+    pub fn open_sessions_delete_target(&mut self, items: Vec<SessionSummary>, target: &str) {
+        self.completion = None;
+        self.config_menu = None;
+        self.flash = None;
+        let current_id = self.hello.as_ref().map(|h| h.session_id.as_str());
+        match SessionBrowser::for_delete_target(items, target, current_id) {
+            DeleteOpen::Browser(browser) => self.sessions = Some(browser),
+            DeleteOpen::RefusedCurrent => {
+                self.entries
+                    .push(Entry::Error("cannot delete the current session".into()));
+            }
+            DeleteOpen::NotFound => {
+                self.entries.push(Entry::Error(sanitize(&format!(
+                    "no session matching `{target}`"
+                ))));
+            }
+        }
     }
 
     pub fn config_rows(&self) -> Vec<ConfigRow> {
@@ -248,6 +293,19 @@ impl App {
     pub fn apply(&mut self, ev: Event) {
         match ev {
             Event::Hello(h) => {
+                if self.hello.is_some() {
+                    // Fresh Hello on an existing connection means the engine switched sessions.
+                    self.entries.clear();
+                    self.scroll.follow = true;
+                    self.scroll.top = 0;
+                    self.pending.clear();
+                    self.sessions = None;
+                    self.config_menu = None;
+                    self.completion = None;
+                    self.completion_dismissed = false;
+                    self.flash = None;
+                    self.busy = None;
+                }
                 self.commands = h.commands.clone();
                 self.thinking = h.thinking;
                 self.thinking_levels = h.thinking_levels.clone();
@@ -256,9 +314,14 @@ impl App {
                 self.refresh_completion();
             }
             Event::Snapshot(snap) => {
+                self.entries.clear();
+                self.scroll.follow = true;
+                self.scroll.top = 0;
                 self.load_history(&snap.messages);
                 if let Some(r) = snap.running {
                     self.show_running(r);
+                } else {
+                    self.busy = None;
                 }
             }
             // A `/command` can start a turn; a typed prompt already marked us busy.
@@ -432,6 +495,9 @@ impl App {
         if let Some(action) = self.question_key(key) {
             return action;
         }
+        if let Some(action) = self.sessions_key(key) {
+            return action;
+        }
         if let Some(action) = self.config_key(key) {
             return action;
         }
@@ -575,13 +641,26 @@ impl App {
                 return;
             }
         }
+        if let Some(browser) = self.sessions.as_mut() {
+            if browser.confirm.is_none() {
+                browser
+                    .filter
+                    .extend(text.chars().filter(|c| !c.is_control()));
+                browser.selected = 0;
+            }
+            return;
+        }
         self.editor.insert(text);
         self.completion_dismissed = false;
         self.refresh_completion();
     }
 
     fn refresh_completion(&mut self) {
-        if self.completion_dismissed || !self.pending.is_empty() {
+        if self.completion_dismissed
+            || !self.pending.is_empty()
+            || self.sessions.is_some()
+            || self.config_menu.is_some()
+        {
             self.completion = None;
             return;
         }
@@ -649,6 +728,28 @@ impl App {
             }
             if matches!(cmd, Slash::Compact(_)) && self.busy.is_some() {
                 self.flash = Some("can't /compact while working · Esc to stop first".into());
+                return Action::None;
+            }
+            if matches!(cmd, Slash::Sessions(_)) && self.busy.is_some() {
+                self.flash = Some("can't /sessions while working · Esc to stop first".into());
+                return Action::None;
+            }
+            if cmd == Slash::New && self.busy.is_some() {
+                self.flash = Some("can't /new while working · Esc to stop first".into());
+                return Action::None;
+            }
+            if let Slash::Rename(ref title) = cmd {
+                if self.busy.is_some() {
+                    self.flash = Some("can't /rename while working · Esc to stop first".into());
+                    return Action::None;
+                }
+                if title.is_empty() {
+                    self.flash = Some("usage: /rename <name>".into());
+                    return Action::None;
+                }
+            }
+            if matches!(cmd, Slash::Delete(_)) && self.busy.is_some() {
+                self.flash = Some("can't /delete while working · Esc to stop first".into());
                 return Action::None;
             }
             self.editor.take();
@@ -742,6 +843,125 @@ impl App {
             q.from
         ))));
         Some(Action::Answer { id: q.id, reply })
+    }
+
+    fn sessions_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let _ = self.sessions.as_ref()?;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if matches!(key.code, KeyCode::Char('u')) {
+                if let Some(browser) = self.sessions.as_mut() {
+                    if browser.confirm.is_none() {
+                        browser.filter.clear();
+                        browser.selected = 0;
+                    }
+                }
+                return Some(Action::None);
+            }
+            return None;
+        }
+        let cwd = self.hello.as_ref().map(|h| h.cwd.as_str());
+        let current_id = self.hello.as_ref().map(|h| h.session_id.as_str());
+
+        if let Some(confirm) = self.sessions.as_ref().and_then(|b| b.confirm.clone()) {
+            return match key.code {
+                KeyCode::Char('y' | 'Y') => {
+                    self.sessions = None;
+                    Some(Action::DeleteSession(confirm.session.id))
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => {
+                    if confirm.return_to_browser {
+                        if let Some(b) = self.sessions.as_mut() {
+                            b.confirm = None;
+                        }
+                    } else {
+                        self.sessions = None;
+                    }
+                    Some(Action::None)
+                }
+                _ => Some(Action::None),
+            };
+        }
+
+        let browser = self.sessions.as_mut()?;
+        match key.code {
+            KeyCode::Up => {
+                browser.selected = browser.selected.saturating_sub(1);
+                Some(Action::None)
+            }
+            KeyCode::Down => {
+                let count = browser.filtered_items(cwd).len();
+                browser.selected = (browser.selected + 1).min(count.saturating_sub(1));
+                Some(Action::None)
+            }
+            KeyCode::PageUp => {
+                browser.selected = browser.selected.saturating_sub(8);
+                Some(Action::None)
+            }
+            KeyCode::PageDown => {
+                let count = browser.filtered_items(cwd).len();
+                browser.selected = (browser.selected + 8).min(count.saturating_sub(1));
+                Some(Action::None)
+            }
+            KeyCode::Tab => {
+                browser.toggle_scope(cwd);
+                Some(Action::None)
+            }
+            KeyCode::Delete => {
+                let Some(item) = browser.selected_item(cwd).cloned() else {
+                    return Some(Action::None);
+                };
+                if current_id == Some(item.id.as_str()) {
+                    self.flash = Some("can't delete the current session".into());
+                } else {
+                    browser.confirm = Some(ConfirmDelete {
+                        session: item,
+                        return_to_browser: true,
+                    });
+                }
+                Some(Action::None)
+            }
+            KeyCode::Enter => {
+                let Some(item) = browser.selected_item(cwd).cloned() else {
+                    return Some(Action::None);
+                };
+                match browser.mode {
+                    BrowserMode::Browse => {
+                        self.sessions = None;
+                        if current_id == Some(item.id.as_str()) {
+                            Some(Action::None)
+                        } else {
+                            Some(Action::ResumeSession(item.id))
+                        }
+                    }
+                    BrowserMode::Delete => {
+                        if current_id == Some(item.id.as_str()) {
+                            self.flash = Some("can't delete the current session".into());
+                        } else {
+                            browser.confirm = Some(ConfirmDelete {
+                                session: item,
+                                return_to_browser: true,
+                            });
+                        }
+                        Some(Action::None)
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                browser.filter.pop();
+                browser.selected = 0;
+                Some(Action::None)
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::ALT) => {
+                browser.filter.push(c);
+                browser.selected = 0;
+                Some(Action::None)
+            }
+            KeyCode::Esc => {
+                self.sessions = None;
+                Some(Action::None)
+            }
+            _ => Some(Action::None),
+        }
     }
 
     fn config_key(&mut self, key: KeyEvent) -> Option<Action> {
@@ -857,7 +1077,7 @@ fn question_text(from: &str, request: &Question) -> String {
     sanitize(&text)
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)

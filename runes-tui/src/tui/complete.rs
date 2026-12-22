@@ -33,6 +33,10 @@ const TUI_COMMANDS: &[(&str, Option<&str>, &str)] = &[
 ];
 
 const FALLBACK_ENGINE_COMMANDS: &[(&str, Option<&str>, &str)] = &[
+    ("sessions", None, "Browse and switch saved sessions"),
+    ("new", None, "Start a new session"),
+    ("rename", Some("<name>"), "Rename the current session"),
+    ("delete", Some("[id]"), "Delete a saved session"),
     ("clear", None, "Drop the conversation and start over"),
     (
         "compact",
@@ -565,6 +569,15 @@ mod tests {
         let p = compute("/thinking h", 11, &cmds, &deepseek, None, &mut cache).unwrap();
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.items[0].insert, "high");
+
+        // Session commands are available in autocomplete (and `/rename` adds a trailing space).
+        let p = compute("/ren", 4, &[], &[], None, &mut cache).unwrap();
+        assert_eq!(p.items[0].insert, "/rename");
+        assert!(p.items[0].trailing_space);
+
+        let p = compute("/ses", 4, &[], &[], None, &mut cache).unwrap();
+        let names: Vec<_> = p.items.iter().map(|i| i.insert.as_str()).collect();
+        assert!(names.contains(&"/session") && names.contains(&"/sessions"));
     }
 
     #[test]

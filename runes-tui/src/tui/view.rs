@@ -7,11 +7,12 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
 use runes_protocol::provider::ThinkingLevel;
-use runes_protocol::ui::ContextInfo;
+use runes_protocol::ui::{ContextInfo, TitleSource};
 
-use super::app::{App, Entry, Pending, Question, ToolState};
+use super::app::{now_ms, App, Entry, Pending, Question, ToolState};
 use super::complete::{self, Popup};
-use super::wrap::{clip, width, wrap, wrap_cursor};
+use super::sessions::{format_age, BrowserMode, Scope};
+use super::wrap::{clip, sanitize, width, wrap, wrap_cursor};
 
 const MAX_INPUT_ROWS: usize = 8;
 const MAX_COMPLETE_ROWS: usize = 8;
@@ -27,7 +28,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.pending.front().map(|q| &q.request),
         Some(Question::Select { .. })
     );
-    let configuring = !selecting && app.config_menu.is_some();
+    let browsing_sessions = !selecting && app.sessions.is_some();
+    let configuring = !selecting && !browsing_sessions && app.config_menu.is_some();
     let input_width = (area.width as usize).saturating_sub(width(PROMPT)).max(1);
     let (input_lines, (cur_row, cur_col)) =
         wrap_cursor(app.editor.text(), app.editor.cursor(), input_width);
@@ -36,12 +38,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let max_rows = (area.height as usize).saturating_sub(5).clamp(1, 10);
         let visible = q.filtered_options().len().clamp(1, max_rows);
         (visible + 2) as u16
+    } else if browsing_sessions {
+        let browser = app.sessions.as_ref().unwrap();
+        if browser.confirm.is_some() {
+            4
+        } else {
+            let cwd = app.hello.as_ref().map(|h| h.cwd.as_str());
+            let max_rows = (area.height as usize).saturating_sub(5).clamp(1, 10);
+            let visible = browser.filtered_items(cwd).len().clamp(1, max_rows);
+            (visible + 2) as u16
+        }
     } else if configuring {
         (app.config_rows().len().clamp(1, 8) + 2) as u16
     } else {
         input_lines.len().clamp(1, MAX_INPUT_ROWS) as u16 + 1
     };
-    let popup_height = if selecting || configuring {
+    let popup_height = if selecting || browsing_sessions || configuring {
         0
     } else {
         app.completion
@@ -79,6 +91,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if selecting {
         draw_select(frame, bottom, app.pending.front().unwrap());
+    } else if browsing_sessions {
+        draw_sessions(frame, bottom, app);
     } else if configuring {
         draw_config_menu(frame, bottom, app);
     } else {
@@ -162,6 +176,166 @@ fn draw_completion(frame: &mut Frame, area: Rect, popup: &Popup) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_sessions(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(browser) = app.sessions.as_ref() else {
+        return;
+    };
+    if let Some(confirm) = &browser.confirm {
+        let block = Block::new()
+            .borders(Borders::TOP)
+            .border_style(Style::new().fg(Color::Red));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.height == 0 || inner.width == 0 {
+            return;
+        }
+        let cols = inner.width as usize;
+        let title = sanitize(&confirm.session.title);
+        let id = sanitize(&confirm.session.id);
+        let mut detail = format!("  {id}");
+        if !confirm.session.cwd.is_empty() {
+            detail.push_str(&format!(
+                " · {}",
+                short_path(&sanitize(&confirm.session.cwd))
+            ));
+        }
+        let lines = vec![
+            Line::styled(
+                clip("Delete session? This permanently removes its log.", cols),
+                Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ),
+            Line::raw(clip(&format!("  {title}"), cols)),
+            Line::styled(clip(&detail, cols), dim()),
+        ];
+        frame.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
+
+    let cwd = app.hello.as_ref().map(|h| h.cwd.as_str());
+    let current_id = app.hello.as_ref().map(|h| h.session_id.as_str());
+    let scoped_total = browser.scoped_items(cwd).len();
+    let matches = browser.filtered_items(cwd);
+    let accent = match browser.mode {
+        BrowserMode::Browse => Color::Cyan,
+        BrowserMode::Delete => Color::Red,
+    };
+    let block = Block::new()
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(accent));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let cols = inner.width as usize;
+    let visible = (inner.height as usize).saturating_sub(1).max(1);
+    let mode_label = match browser.mode {
+        BrowserMode::Browse => "Sessions",
+        BrowserMode::Delete => "Delete session",
+    };
+    let scope_label = match browser.scope {
+        Scope::Project => "[project]",
+        Scope::All => "[all]",
+    };
+    let header_raw = format!(
+        "{mode_label} {scope_label} ({}/{scoped_total}) · filter: {}",
+        matches.len(),
+        sanitize(&browser.filter),
+    );
+    let header = clip(&header_raw, cols);
+    let mut lines = vec![Line::styled(
+        header.clone(),
+        Style::new().fg(accent).add_modifier(Modifier::BOLD),
+    )];
+
+    if matches.is_empty() {
+        let msg = if browser.filter.is_empty() && browser.scope == Scope::Project {
+            "  (no sessions in this project · Tab for all)"
+        } else if browser.filter.is_empty() {
+            "  (no sessions)"
+        } else {
+            "  (no matching sessions)"
+        };
+        lines.push(Line::styled(clip(msg, cols), dim()));
+    } else {
+        let now = now_ms();
+        let start = browser
+            .selected
+            .saturating_sub(visible / 2)
+            .min(matches.len().saturating_sub(visible));
+        for (i, s) in matches.iter().enumerate().skip(start).take(visible) {
+            let selected = i == browser.selected;
+            let is_current = current_id == Some(s.id.as_str());
+            let lead = if selected { PROMPT } else { "  " };
+            let title = sanitize(&s.title);
+            let (source, source_style) = match s.title_source {
+                TitleSource::Named => ("[named]  ", Style::new().fg(Color::Magenta)),
+                TitleSource::Prompt => ("[prompt] ", dim()),
+                TitleSource::Empty | TitleSource::Unknown => ("", dim()),
+            };
+            let source = if cols >= 28 { source } else { "" };
+            let badge = if is_current { " [current]" } else { "" };
+
+            // The random suffix distinguishes sessions without crowding out the project.
+            let short_id = s.id.rsplit('-').next().unwrap_or(&s.id);
+            let mut meta_parts = vec![sanitize(short_id)];
+            let age = format_age(s.updated, now);
+            if !age.is_empty() {
+                meta_parts.push(age);
+            }
+            if browser.scope == Scope::All && !s.cwd.is_empty() {
+                let project = short_path(&sanitize(&s.cwd));
+                let project = if width(&project) > cols / 3 {
+                    project.rsplit('/').next().unwrap_or(&project)
+                } else {
+                    &project
+                };
+                meta_parts.push(clip(project, cols / 3));
+            }
+            let meta = meta_parts.join(" · ");
+
+            let lead_w = width(lead) + width(source);
+            let badge_w = width(badge);
+            let meta_w = width(&meta);
+            let show_meta = !meta.is_empty() && cols > lead_w + badge_w + meta_w + 10;
+            let title_room = if show_meta {
+                cols.saturating_sub(lead_w + badge_w + meta_w + 2)
+            } else {
+                cols.saturating_sub(lead_w + badge_w)
+            };
+            let title_clipped = clip(&title, title_room);
+            let title_style = if selected {
+                Style::new().fg(accent).add_modifier(Modifier::BOLD)
+            } else if s.title_source == TitleSource::Empty {
+                dim()
+            } else {
+                Style::default()
+            };
+            let mut spans = vec![
+                Span::styled(lead, title_style),
+                Span::styled(source, source_style),
+                Span::styled(title_clipped.clone(), title_style),
+            ];
+            if !badge.is_empty() {
+                spans.push(Span::styled(
+                    badge,
+                    Style::new().fg(Color::Green).add_modifier(Modifier::BOLD),
+                ));
+            }
+            if show_meta {
+                let used = lead_w + width(&title_clipped) + badge_w;
+                let pad = cols.saturating_sub(used + meta_w).max(2);
+                spans.push(Span::raw(" ".repeat(pad)));
+                spans.push(Span::styled(meta, dim()));
+            }
+            lines.push(Line::from(spans));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    let cur_x = width(&header).min(cols.saturating_sub(1)) as u16;
+    frame.set_cursor_position(Position::new(inner.x + cur_x, inner.y));
 }
 
 fn draw_config_menu(frame: &mut Frame, area: Rect, app: &App) {
@@ -391,6 +565,36 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
         return;
     }
+    if let Some(browser) = app.sessions.as_ref() {
+        if browser.confirm.is_some() {
+            let text = clip(" y delete · n or Esc cancel", area.width as usize);
+            let style = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+            frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
+            return;
+        }
+        if let Some(flash) = &app.flash {
+            let text = clip(&format!(" {flash}"), area.width as usize);
+            let style = Style::new().fg(Color::Yellow);
+            frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
+            return;
+        }
+        let (hint, color) = match browser.mode {
+            BrowserMode::Browse => (
+                " ↑↓ choose · Enter resume · Tab project/all · Del delete · type to filter · Esc",
+                Color::Cyan,
+            ),
+            BrowserMode::Delete => (
+                " ↑↓ choose · Enter/Del delete · Tab project/all · type to filter · Esc close",
+                Color::Red,
+            ),
+        };
+        let text = clip(hint, area.width as usize);
+        frame.render_widget(
+            Paragraph::new(Span::styled(text, Style::new().fg(color))),
+            area,
+        );
+        return;
+    }
     if app.config_menu.is_some() {
         let text = clip(" Enter/Space toggle · ↑↓ choose · Esc close", area.width as usize);
         let style = Style::new().fg(Color::Cyan);
@@ -602,5 +806,83 @@ mod tests {
         assert!(!hidden.contains("secret plan"), "{hidden}");
         assert!(hidden.contains("final answer"), "{hidden}");
         assert!(hidden.contains("[off]"), "{hidden}");
+    }
+
+    #[test]
+    fn sessions_browser_and_delete_confirm_render_and_survive_tiny_terminals() {
+        use super::super::sessions::SessionSummary;
+
+        let mut app = App::new();
+        app.apply(runes_protocol::ui::Event::Hello(
+            runes_protocol::ui::Hello {
+                session_id: "s-cur".into(),
+                session_path: "/tmp/s-cur.jsonl".into(),
+                model: "openrouter/free".into(),
+                thinking: ThinkingLevel::Default,
+                thinking_levels: vec![],
+                context: ContextInfo::default(),
+                cwd: "/proj/a".into(),
+                protocol: 1,
+                commands: vec![],
+                tools: vec![],
+            },
+        ));
+        app.open_sessions_browser(
+            vec![
+                SessionSummary {
+                    id: "s-cur".into(),
+                    title: "Active chat".into(),
+                    title_source: TitleSource::Named,
+                    cwd: "/proj/a".into(),
+                    updated: now_ms(),
+                },
+                SessionSummary {
+                    id: "s-old".into(),
+                    title: "Old chat".into(),
+                    title_source: TitleSource::Prompt,
+                    cwd: "/proj/a".into(),
+                    updated: now_ms().saturating_sub(3_600_000),
+                },
+            ],
+            String::new(),
+        );
+
+        let render = |app: &mut App, w: u16, h: u16| -> String {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            term.backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect()
+        };
+
+        let list = render(&mut app, 90, 14);
+        assert!(list.contains("Sessions [project]"), "{list}");
+        assert!(list.contains("[named]  Active chat"), "{list}");
+        assert!(list.contains("[prompt] Old chat"), "{list}");
+        assert!(list.contains("[current]"), "{list}");
+        assert!(list.contains("Old chat"), "{list}");
+
+        // Move to Old chat and open delete confirmation.
+        app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        let confirm = render(&mut app, 90, 14);
+        assert!(confirm.contains("Delete session?"), "{confirm}");
+        assert!(confirm.contains("Old chat"), "{confirm}");
+        assert!(confirm.contains("s-old"), "{confirm}");
+
+        // Tiny terminal does not panic.
+        let _ = render(&mut app, 20, 4);
+
+        // Cancelling and choosing the current session just closes the picker.
+        app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(
+            app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            super::super::app::Action::None
+        );
+        assert!(app.sessions.is_none());
     }
 }

@@ -5,6 +5,9 @@ mod complete;
 mod input;
 #[cfg(test)]
 mod login_tests;
+mod sessions;
+#[cfg(test)]
+mod sessions_tests;
 mod view;
 mod wrap;
 
@@ -44,12 +47,18 @@ pub async fn run(client: Client, incoming: mpsc::UnboundedReceiver<Incoming>) ->
     result
 }
 
+enum SessionsRequest {
+    Browse { filter: String },
+    Delete { target: String },
+}
+
 /// Requests we sent that need handling when their reply comes.
 enum Sent {
     Prompt,
     Command,
     Login,
     Clear,
+    SessionsList(SessionsRequest),
     /// cancel, quit: nothing to do with the reply.
     Other,
 }
@@ -143,6 +152,26 @@ impl Loop {
                     ));
                 }
                 (Some(Sent::Clear), Err(e)) => app.entries.push(Entry::Error(e)),
+                (Some(Sent::SessionsList(req)), r) => {
+                    if app.busy.is_some() {
+                        return;
+                    }
+                    app.flash = None;
+                    match r.and_then(sessions::parse_list) {
+                        Ok(items) => match req {
+                            SessionsRequest::Browse { filter } => {
+                                app.open_sessions_browser(items, filter);
+                            }
+                            SessionsRequest::Delete { target } if target.is_empty() => {
+                                app.open_sessions_delete(items);
+                            }
+                            SessionsRequest::Delete { target } => {
+                                app.open_sessions_delete_target(items, &target);
+                            }
+                        },
+                        Err(e) => app.entries.push(Entry::Error(wrap::sanitize(&e))),
+                    }
+                }
                 _ => {}
             },
         }
@@ -185,6 +214,32 @@ impl Loop {
                         .push(Entry::Error(format!("could not save config: {e:#}")));
                 }
             }
+            Action::ResumeSession(id) => {
+                if app.busy.is_some() {
+                    app.flash = Some("still working · Esc to stop, or wait".into());
+                    return;
+                }
+                app.busy = Some(Instant::now());
+                app.flash = Some("switching session…".into());
+                self.send(
+                    method::COMMAND,
+                    json!({ "name": "resume", "args": id }),
+                    Sent::Command,
+                );
+            }
+            Action::DeleteSession(id) => {
+                if app.busy.is_some() {
+                    app.flash = Some("still working · Esc to stop, or wait".into());
+                    return;
+                }
+                app.busy = Some(Instant::now());
+                app.flash = Some("deleting session…".into());
+                self.send(
+                    method::COMMAND,
+                    json!({ "name": "delete", "args": id }),
+                    Sent::Command,
+                );
+            }
             Action::Cancel => {
                 self.send(method::CANCEL, json!({}), Sent::Other);
                 app.flash = Some("stopping…".into());
@@ -221,6 +276,38 @@ impl Loop {
                     }
                 }
                 Slash::Config => app.open_config_menu(),
+                Slash::Sessions(filter) => {
+                    app.flash = Some("loading sessions…".into());
+                    self.send(
+                        method::SESSIONS_LIST,
+                        json!({}),
+                        Sent::SessionsList(SessionsRequest::Browse { filter }),
+                    );
+                }
+                Slash::New => {
+                    app.start_turn("/new".into());
+                    self.send(
+                        method::COMMAND,
+                        json!({ "name": "new", "args": "" }),
+                        Sent::Command,
+                    );
+                }
+                Slash::Rename(title) => {
+                    app.start_turn(format!("/rename {title}"));
+                    self.send(
+                        method::COMMAND,
+                        json!({ "name": "rename", "args": title }),
+                        Sent::Command,
+                    );
+                }
+                Slash::Delete(target) => {
+                    app.flash = Some("loading sessions…".into());
+                    self.send(
+                        method::SESSIONS_LIST,
+                        json!({}),
+                        Sent::SessionsList(SessionsRequest::Delete { target }),
+                    );
+                }
                 Slash::Clear => self.send(method::COMMAND, json!({ "name": "clear" }), Sent::Clear),
                 Slash::Compact(focus) => {
                     let line = if focus.is_empty() {

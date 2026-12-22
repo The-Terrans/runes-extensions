@@ -11,6 +11,10 @@ pub enum Slash {
     Tools,
     Session,
     Config,
+    Sessions(String),
+    New,
+    Rename(String),
+    Delete(String),
     Clear,
     /// `/compact [focus]`, with the focus text (empty if none).
     Compact(String),
@@ -36,6 +40,10 @@ pub fn parse(line: &str) -> Option<Slash> {
         "tools" => Slash::Tools,
         "session" => Slash::Session,
         "config" => Slash::Config,
+        "sessions" => Slash::Sessions(args(line).to_string()),
+        "new" => Slash::New,
+        "rename" => Slash::Rename(args(line).to_string()),
+        "delete" => Slash::Delete(args(line).to_string()),
         "clear" => Slash::Clear,
         "compact" => Slash::Compact(args(line).to_string()),
         other => Slash::Unknown(other.to_string()),
@@ -95,6 +103,7 @@ keys:
   PgUp / PgDn    scroll the conversation
   Ctrl+C         stop the turn, else clear the input, else quit
   Ctrl+D         quit when the input is empty
+  Tab / Delete   (in /sessions) toggle project/all, delete selected
   y / n, Up / Down + Enter, Esc   answer an extension's question";
 
 #[cfg(test)]
@@ -110,6 +119,18 @@ mod tests {
             Some(Slash::Compact("keep the plan".into()))
         );
         assert_eq!(parse("  /q  "), Some(Slash::Quit));
+        assert_eq!(parse("/sessions"), Some(Slash::Sessions(String::new())));
+        assert_eq!(
+            parse("/sessions login "),
+            Some(Slash::Sessions("login".into()))
+        );
+        assert_eq!(parse("/new"), Some(Slash::New));
+        assert_eq!(
+            parse("/rename Auth work "),
+            Some(Slash::Rename("Auth work".into()))
+        );
+        assert_eq!(parse("/delete"), Some(Slash::Delete(String::new())));
+        assert_eq!(parse("/delete s-123"), Some(Slash::Delete("s-123".into())));
         assert_eq!(parse("/deploy now"), Some(Slash::Unknown("deploy".into())));
     }
 
