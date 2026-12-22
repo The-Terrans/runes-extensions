@@ -13,7 +13,7 @@ pub enum Slash {
     Config,
     Sessions(String),
     New,
-    Rename(String),
+    Name(String),
     Delete(String),
     Clear,
     /// `/compact [focus]`, with the focus text (empty if none).
@@ -42,7 +42,7 @@ pub fn parse(line: &str) -> Option<Slash> {
         "config" => Slash::Config,
         "sessions" => Slash::Sessions(args(line).to_string()),
         "new" => Slash::New,
-        "rename" => Slash::Rename(args(line).to_string()),
+        "name" => Slash::Name(args(line).to_string()),
         "delete" => Slash::Delete(args(line).to_string()),
         "clear" => Slash::Clear,
         "compact" => Slash::Compact(args(line).to_string()),
@@ -128,8 +128,8 @@ mod tests {
         );
         assert_eq!(parse("/new"), Some(Slash::New));
         assert_eq!(
-            parse("/rename Auth work "),
-            Some(Slash::Rename("Auth work".into()))
+            parse("/name Auth work "),
+            Some(Slash::Name("Auth work".into()))
         );
         assert_eq!(parse("/delete"), Some(Slash::Delete(String::new())));
         assert_eq!(parse("/delete s-123"), Some(Slash::Delete("s-123".into())));

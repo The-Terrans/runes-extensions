@@ -298,11 +298,11 @@ impl Loop {
                         Sent::Command,
                     );
                 }
-                Slash::Rename(title) => {
-                    app.start_turn(format!("/rename {title}"));
+                Slash::Name(title) => {
+                    app.start_turn(format!("/name {title}"));
                     self.send(
                         method::COMMAND,
-                        json!({ "name": "rename", "args": title }),
+                        json!({ "name": "name", "args": title }),
                         Sent::Command,
                     );
                 }

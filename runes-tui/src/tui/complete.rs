@@ -39,7 +39,7 @@ const FALLBACK_ENGINE_COMMANDS: &[(&str, Option<&str>, &str)] = &[
     ),
     ("sessions", None, "Browse and switch saved sessions"),
     ("new", None, "Start a new session"),
-    ("rename", Some("<name>"), "Rename the current session"),
+    ("name", Some("<name>"), "Name the current session"),
     ("delete", Some("[id]"), "Delete a saved session"),
     ("clear", None, "Drop the conversation and start over"),
     (
@@ -574,9 +574,9 @@ mod tests {
         assert_eq!(p.items.len(), 1);
         assert_eq!(p.items[0].insert, "high");
 
-        // Session commands are available in autocomplete (and `/rename` adds a trailing space).
-        let p = compute("/ren", 4, &[], &[], None, &mut cache).unwrap();
-        assert_eq!(p.items[0].insert, "/rename");
+        // Session commands are available in autocomplete (and `/name` adds a trailing space).
+        let p = compute("/nam", 4, &[], &[], None, &mut cache).unwrap();
+        assert_eq!(p.items[0].insert, "/name");
         assert!(p.items[0].trailing_space);
 
         let p = compute("/ses", 4, &[], &[], None, &mut cache).unwrap();

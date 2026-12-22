@@ -738,13 +738,13 @@ impl App {
                 self.flash = Some("can't /new while working · Esc to stop first".into());
                 return Action::None;
             }
-            if let Slash::Rename(ref title) = cmd {
+            if let Slash::Name(ref title) = cmd {
                 if self.busy.is_some() {
-                    self.flash = Some("can't /rename while working · Esc to stop first".into());
+                    self.flash = Some("can't /name while working · Esc to stop first".into());
                     return Action::None;
                 }
                 if title.is_empty() {
-                    self.flash = Some("usage: /rename <name>".into());
+                    self.flash = Some("usage: /name <name>".into());
                     return Action::None;
                 }
             }

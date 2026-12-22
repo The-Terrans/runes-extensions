@@ -35,8 +35,8 @@ fn hello(session_id: &str, model: &str, cwd: &str) -> Hello {
                 args: None,
             },
             CommandInfo {
-                name: "rename".into(),
-                description: "Rename current session".into(),
+                name: "name".into(),
+                description: "Name current session".into(),
                 from: "runes".into(),
                 args: Some("<name>".into()),
             },
@@ -201,7 +201,7 @@ async fn info_is_read_only_during_a_turn() {
 }
 
 #[tokio::test]
-async fn new_and_rename_send_expected_commands_and_guard_busy() {
+async fn new_and_name_send_expected_commands_and_guard_busy() {
     let (client, server) = UnixStream::pair().unwrap();
     let (client, _incoming) = Client::start(client);
     let mut ui = Loop {
@@ -214,26 +214,26 @@ async fn new_and_rename_send_expected_commands_and_guard_busy() {
     let (reader, _writer) = server.into_split();
     let mut lines = BufReader::new(reader).lines();
 
-    // Empty /rename shows usage without sending.
-    app.paste("/rename");
+    // Empty /name shows usage without sending.
+    app.paste("/name");
     assert_eq!(app.key(key(KeyCode::Enter)), Action::None);
-    assert!(app.flash.as_deref().unwrap().contains("usage: /rename"));
+    assert!(app.flash.as_deref().unwrap().contains("usage: /name"));
     app.editor.clear();
 
-    // /rename <title> sends command name "rename" with exact title.
-    app.paste("/rename Auth refactor");
+    // /name <title> sends command name "name" with exact title.
+    app.paste("/name Auth refactor");
     let action = app.key(key(KeyCode::Enter));
     ui.act(&mut app, action);
     let req: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
     assert_eq!(req["method"], "command");
     assert_eq!(
         req["params"],
-        json!({"name": "rename", "args": "Auth refactor"})
+        json!({"name": "name", "args": "Auth refactor"})
     );
-    let rename_id = req["id"].as_u64().unwrap();
+    let name_id = req["id"].as_u64().unwrap();
 
-    // While busy, /sessions, /new, /rename, /delete are all refused safely.
-    for cmd in ["/sessions", "/new", "/rename x", "/delete"] {
+    // While busy, /sessions, /new, /name, /delete are all refused safely.
+    for cmd in ["/sessions", "/new", "/name x", "/delete"] {
         app.editor.clear();
         app.paste(cmd);
         assert_eq!(app.key(key(KeyCode::Enter)), Action::None);
@@ -244,8 +244,8 @@ async fn new_and_rename_send_expected_commands_and_guard_busy() {
     ui.on_incoming(
         &mut app,
         Incoming::Reply {
-            id: rename_id,
-            result: Ok(json!({"text": "Renamed session."})),
+            id: name_id,
+            result: Ok(json!({"text": "Session named."})),
         },
     );
     assert!(app.busy.is_none());
