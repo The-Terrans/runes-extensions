@@ -9,7 +9,29 @@ fn request(messages: Vec<Msg>) -> Request {
         tools: vec![
             json!({"type":"function","function":{"name":"read","parameters":{"type":"object"}}}),
         ],
+        thinking: None,
     }
+}
+
+#[test]
+fn thinking_level_maps_to_responses_reasoning_effort() {
+    use runes_protocol::provider::ThinkingLevel;
+    let mut req = request(vec![Msg::user("hi")]);
+    assert!(wire::body(req).unwrap().get("reasoning").is_none());
+
+    req = request(vec![Msg::user("hi")]);
+    req.thinking = Some(ThinkingLevel::High);
+    assert_eq!(
+        wire::body(req).unwrap()["reasoning"],
+        json!({"effort": "high"})
+    );
+
+    req = request(vec![Msg::user("hi")]);
+    req.thinking = Some(ThinkingLevel::Off);
+    assert_eq!(
+        wire::body(req).unwrap()["reasoning"],
+        json!({"effort": "none"})
+    );
 }
 
 #[tokio::test]

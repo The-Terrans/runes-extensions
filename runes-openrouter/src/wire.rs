@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use runes_protocol::{
-    provider::{Completion, Request, Usage},
+    provider::{Completion, Request, ThinkingLevel, Usage},
     Function, Role, ToolCall,
 };
 use serde_json::{json, Value};
@@ -46,6 +46,15 @@ pub fn body(request: Request) -> Value {
         "stream_options":{"include_usage":true}});
     if !request.tools.is_empty() {
         body["tools"] = Value::Array(request.tools);
+    }
+    match request.thinking {
+        Some(ThinkingLevel::Off) => {
+            body["reasoning"] = json!({"enabled": false});
+        }
+        Some(ThinkingLevel::Default) | None => {}
+        Some(level) => {
+            body["reasoning"] = json!({"effort": level.as_str()});
+        }
     }
     body
 }

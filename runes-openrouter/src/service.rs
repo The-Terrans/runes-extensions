@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use reqwest::{Client, Response};
-use runes_protocol::provider::{Info, Model};
+use runes_protocol::provider::{Info, Model, Thinking, ThinkingLevel};
 use serde_json::{json, Value};
 
 use crate::{browser::Grant, Result, LOGIN};
@@ -119,6 +119,7 @@ pub fn catalog(data: Value) -> Result<Vec<Model>> {
         {
             continue;
         }
+        let (thinking, thinking_levels) = parse_reasoning(entry);
         models.push(Model {
             id: id.into(),
             info: Info {
@@ -126,7 +127,8 @@ pub fn catalog(data: Value) -> Result<Vec<Model>> {
                 output_tokens: entry["top_provider"]["max_completion_tokens"]
                     .as_u64()
                     .filter(|n| *n > 0),
-                thinking: None,
+                thinking,
+                thinking_levels,
             },
         });
     }
@@ -136,4 +138,42 @@ pub fn catalog(data: Value) -> Result<Vec<Model>> {
     // Leave the free options visible at the bottom of a long terminal listing.
     models.sort_by_key(|m| (m.id == "openrouter/free", m.id.ends_with(":free")));
     Ok(models)
+}
+
+fn parse_reasoning(entry: &Value) -> (Option<Thinking>, Option<Vec<ThinkingLevel>>) {
+    if let Some(r) = entry["reasoning"].as_object() {
+        let mandatory = r.get("mandatory").and_then(Value::as_bool).unwrap_or(false);
+        let levels = if let Some(efforts) = r.get("supported_efforts").and_then(Value::as_array) {
+            let mut out = Vec::new();
+            for item in efforts {
+                if let Some(level) = item.as_str().and_then(ThinkingLevel::parse) {
+                    if level == ThinkingLevel::Default
+                        || (mandatory && level == ThinkingLevel::Off)
+                    {
+                        continue;
+                    }
+                    if !out.contains(&level) {
+                        out.push(level);
+                    }
+                }
+            }
+            out
+        } else if mandatory {
+            Vec::new()
+        } else {
+            vec![ThinkingLevel::Off]
+        };
+        return (Some(Thinking::Default), Some(levels));
+    }
+    let thinking = entry["supported_parameters"].as_array().map(|params| {
+        if params
+            .iter()
+            .any(|v| v == "reasoning" || v == "include_reasoning" || v == "reasoning_effort")
+        {
+            Thinking::Default
+        } else {
+            Thinking::None
+        }
+    });
+    (thinking, None)
 }

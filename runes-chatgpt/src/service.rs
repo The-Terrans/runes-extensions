@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, Response, StatusCode};
-use runes_protocol::provider::{Info, Model};
+use runes_protocol::provider::{Info, Model, Thinking, ThinkingLevel};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -168,12 +168,14 @@ impl Service {
             {
                 continue;
             }
+            let (thinking, thinking_levels) = parse_reasoning(&entry["supported_reasoning_levels"]);
             models.push(Model {
                 id: id.into(),
                 info: Info {
                     context_tokens: entry["context_window"].as_u64().filter(|n| *n > 0),
                     output_tokens: entry["max_output_tokens"].as_u64().filter(|n| *n > 0),
-                    thinking: None,
+                    thinking,
+                    thinking_levels,
                 },
             });
         }
@@ -192,5 +194,31 @@ impl Service {
             .send()
             .await
             .map_err(|_| NETWORK)
+    }
+}
+
+fn parse_reasoning(raw: &Value) -> (Option<Thinking>, Option<Vec<ThinkingLevel>>) {
+    let Some(list) = raw.as_array() else {
+        return (None, None);
+    };
+    if list.is_empty() {
+        return (Some(Thinking::None), None);
+    }
+    let mut levels = Vec::new();
+    for item in list {
+        let name = item
+            .as_str()
+            .or_else(|| item["effort"].as_str())
+            .or_else(|| item["level"].as_str());
+        if let Some(level) = name.and_then(ThinkingLevel::parse) {
+            if level != ThinkingLevel::Default && !levels.contains(&level) {
+                levels.push(level);
+            }
+        }
+    }
+    if levels.is_empty() {
+        (Some(Thinking::Default), None)
+    } else {
+        (Some(Thinking::Default), Some(levels))
     }
 }

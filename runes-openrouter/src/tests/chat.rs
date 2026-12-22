@@ -172,3 +172,58 @@ fn trailing_usage_chunks_with_empty_delta_fields_are_accepted_but_late_content_i
     let done = reply.finish().unwrap();
     assert_eq!(done.usage.unwrap().total(), 20);
 }
+
+#[test]
+fn openrouter_detects_reasoning_in_catalog_and_forwards_thinking_level() {
+    use runes_protocol::provider::{Request, Thinking, ThinkingLevel};
+
+    let models = service::catalog(json!({"data":[
+        {"id":"deepseek/deepseek-v4.1-flash", "context_length":1048576,
+         "supported_parameters":["tools","reasoning","reasoning_effort"],
+         "reasoning":{"mandatory":false,"supported_efforts":["max","high","low","none"]}},
+        {"id":"deepseek/deepseek-r1-0528", "context_length":128000,
+         "supported_parameters":["tools","reasoning"],
+         "reasoning":{"mandatory":true}},
+        {"id":"vendor/plain", "context_length":64000, "supported_parameters":["tools"]}
+    ]}))
+    .unwrap();
+    let flash = models
+        .iter()
+        .find(|m| m.id == "deepseek/deepseek-v4.1-flash")
+        .unwrap();
+    let r1 = models
+        .iter()
+        .find(|m| m.id == "deepseek/deepseek-r1-0528")
+        .unwrap();
+    let plain = models.iter().find(|m| m.id == "vendor/plain").unwrap();
+    assert_eq!(flash.info.thinking, Some(Thinking::Default));
+    assert_eq!(
+        flash.info.thinking_levels,
+        Some(vec![
+            ThinkingLevel::Max,
+            ThinkingLevel::High,
+            ThinkingLevel::Low,
+            ThinkingLevel::Off,
+        ])
+    );
+    assert_eq!(r1.info.thinking, Some(Thinking::Default));
+    assert_eq!(r1.info.thinking_levels, Some(vec![]));
+    assert_eq!(plain.info.thinking, Some(Thinking::None));
+
+    let make = |thinking| Request {
+        provider: "openrouter".into(),
+        model: "deepseek/deepseek-v4.1-flash".into(),
+        messages: vec![],
+        tools: vec![],
+        thinking,
+    };
+    assert!(wire::body(make(None)).get("reasoning").is_none());
+    assert_eq!(
+        wire::body(make(Some(ThinkingLevel::Max)))["reasoning"],
+        json!({"effort": "max"})
+    );
+    assert_eq!(
+        wire::body(make(Some(ThinkingLevel::Off)))["reasoning"],
+        json!({"enabled": false})
+    );
+}

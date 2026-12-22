@@ -10,7 +10,10 @@ use serde_json::Value;
 use super::complete;
 use super::input::Editor;
 use super::wrap::sanitize;
-use runes_protocol::ui::{CommandInfo, Event, Hello, Outcome, Running, ToolState as WireState};
+use runes_protocol::provider::ThinkingLevel;
+use runes_protocol::ui::{
+    CommandInfo, ContextInfo, Event, Hello, Outcome, Running, ToolState as WireState,
+};
 use runes_protocol::{Msg, Role};
 
 use crate::commands::{self, Slash};
@@ -124,6 +127,12 @@ pub struct App {
     pub hello: Option<Hello>,
     /// Extension `/commands`, from `hello`.
     pub commands: Vec<CommandInfo>,
+    /// Active thinking level for the session.
+    pub thinking: ThinkingLevel,
+    /// Thinking levels supported by the active model (from `hello` / `thinking_options`).
+    pub thinking_levels: Vec<ThinkingLevel>,
+    /// Current context token usage and active model window.
+    pub context: ContextInfo,
     /// Active input autocomplete popup for `/` commands or `@file` paths.
     pub completion: Option<complete::Popup>,
     /// Set by `Esc` while the popup is open; cleared on the next text edit or `Tab`.
@@ -147,6 +156,9 @@ impl App {
             pending: VecDeque::new(),
             hello: None,
             commands: Vec::new(),
+            thinking: ThinkingLevel::Default,
+            thinking_levels: Vec::new(),
+            context: ContextInfo::default(),
             completion: None,
             completion_dismissed: false,
             file_cache: complete::FileCache::default(),
@@ -203,6 +215,9 @@ impl App {
         match ev {
             Event::Hello(h) => {
                 self.commands = h.commands.clone();
+                self.thinking = h.thinking;
+                self.thinking_levels = h.thinking_levels.clone();
+                self.context = h.context;
                 self.hello = Some(h);
                 self.refresh_completion();
             }
@@ -244,6 +259,25 @@ impl App {
             Event::ModelChanged { model } => {
                 if let Some(h) = self.hello.as_mut() {
                     h.model = sanitize(&model);
+                }
+            }
+            Event::ThinkingChanged { thinking } => {
+                self.thinking = thinking;
+                if let Some(h) = self.hello.as_mut() {
+                    h.thinking = thinking;
+                }
+            }
+            Event::ThinkingOptions { levels } => {
+                self.thinking_levels = levels.clone();
+                if let Some(h) = self.hello.as_mut() {
+                    h.thinking_levels = levels;
+                }
+                self.refresh_completion();
+            }
+            Event::ContextUpdated { context } => {
+                self.context = context;
+                if let Some(h) = self.hello.as_mut() {
+                    h.context = context;
                 }
             }
             Event::TurnEnd {
@@ -509,6 +543,7 @@ impl App {
             self.editor.text(),
             self.editor.cursor(),
             &self.commands,
+            &self.thinking_levels,
             cwd,
             &mut self.file_cache,
         );
@@ -983,6 +1018,9 @@ mod tests {
             session_id: "s1".into(),
             session_path: "/tmp/s1.jsonl".into(),
             model: "openai/gpt-4o-mini".into(),
+            thinking: ThinkingLevel::Default,
+            thinking_levels: vec![],
+            context: ContextInfo::default(),
             cwd: "/tmp".into(),
             protocol: 1,
             commands: vec![],
@@ -995,6 +1033,18 @@ mod tests {
             app.hello.as_ref().unwrap().model,
             "openrouter/openrouter/free"
         );
+        app.apply(Event::ThinkingChanged {
+            thinking: ThinkingLevel::High,
+        });
+        assert_eq!(app.thinking, ThinkingLevel::High);
+        app.apply(Event::ContextUpdated {
+            context: ContextInfo {
+                used_tokens: Some(4_200),
+                window_tokens: Some(128_000),
+            },
+        });
+        assert_eq!(app.context.used_tokens, Some(4_200));
+        assert_eq!(app.context.window_tokens, Some(128_000));
     }
 
     #[test]
@@ -1064,6 +1114,9 @@ mod tests {
             session_id: "s1".into(),
             session_path: "/tmp/s1.jsonl".into(),
             model: "openrouter/free".into(),
+            thinking: ThinkingLevel::Default,
+            thinking_levels: vec![],
+            context: ContextInfo::default(),
             cwd: "/tmp".into(),
             protocol: 1,
             commands: vec![
@@ -1115,6 +1168,33 @@ mod tests {
         assert!(app.completion.is_none());
         assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
         assert_eq!(app.editor.text(), "/login ");
+
+        // Tab on `/think` fills `/thinking ` and immediately opens the level popup.
+        ctrl(&mut app, 'u');
+        app.commands.push(CommandInfo {
+            name: "thinking".into(),
+            description: "Set thinking".into(),
+            from: "runes".into(),
+            args: Some("[level]".into()),
+        });
+        type_str(&mut app, "/think");
+        assert_eq!(press(&mut app, KeyCode::Tab), Action::None);
+        assert_eq!(app.editor.text(), "/thinking ");
+        assert_eq!(
+            app.completion.as_ref().unwrap().current().unwrap().insert,
+            "default"
+        );
+        press(&mut app, KeyCode::Down); // off
+        press(&mut app, KeyCode::Down); // low
+        press(&mut app, KeyCode::Down); // medium
+        press(&mut app, KeyCode::Down); // high
+        assert_eq!(
+            press(&mut app, KeyCode::Enter),
+            Action::Run {
+                name: "thinking".into(),
+                args: "high".into(),
+            }
+        );
     }
 
     #[test]
@@ -1129,6 +1209,9 @@ mod tests {
             session_id: "s1".into(),
             session_path: "/tmp/s1.jsonl".into(),
             model: "openrouter/free".into(),
+            thinking: ThinkingLevel::Default,
+            thinking_levels: vec![],
+            context: ContextInfo::default(),
             cwd: dir.to_string_lossy().into(),
             protocol: 1,
             commands: vec![],

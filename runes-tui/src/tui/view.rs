@@ -6,6 +6,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 
+use runes_protocol::provider::ThinkingLevel;
+use runes_protocol::ui::ContextInfo;
+
 use super::app::{App, Entry, Pending, Question, ToolState};
 use super::complete::{self, Popup};
 use super::wrap::{clip, width, wrap, wrap_cursor};
@@ -210,30 +213,84 @@ fn draw_select(frame: &mut Frame, area: Rect, q: &Pending) {
 
 fn draw_header(frame: &mut Frame, area: Rect, app: &App) {
     let left = match &app.hello {
-        Some(h) => format!(
-            " runes · {} · {} · {}",
-            h.model,
-            short_path(&h.cwd),
-            h.session_id
-        ),
+        Some(h) => {
+            let model = if h.model.is_empty() {
+                "(no model)"
+            } else {
+                h.model.as_str()
+            };
+            format!(" runes · {model} · {} · {}", short_path(&h.cwd), h.session_id)
+        }
         None => " runes · starting…".to_string(),
     };
-    let (right, style) = match app.busy {
+    let mut right_spans: Vec<Span<'static>> = Vec::new();
+    let has_model = app.hello.as_ref().is_some_and(|h| !h.model.is_empty());
+    if has_model {
+        let style = if app.thinking == ThinkingLevel::Default {
+            dim()
+        } else {
+            Style::new().fg(Color::Cyan)
+        };
+        right_spans.push(Span::styled(format!("think:{}", app.thinking), style));
+        right_spans.push(Span::styled(" · ", dim()));
+    }
+    if let Some((ctx_text, ctx_style)) = format_context(app.context) {
+        right_spans.push(Span::styled(ctx_text, ctx_style));
+        right_spans.push(Span::styled(" · ", dim()));
+    }
+    let (status, status_style) = match app.busy {
         Some(start) => (
             format!("● working {:.1}s ", start.elapsed().as_secs_f64()),
             Style::new().fg(Color::Yellow),
         ),
         None => ("idle ".to_string(), dim()),
     };
-    let room = (area.width as usize).saturating_sub(width(&right));
+    right_spans.push(Span::styled(status, status_style));
+
+    let right_width: usize = right_spans.iter().map(|s| width(s.content.as_ref())).sum();
+    let room = (area.width as usize).saturating_sub(right_width);
     let left = clip(&left, room);
     let pad = room.saturating_sub(width(&left));
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(left, Style::new().add_modifier(Modifier::BOLD)),
         Span::raw(" ".repeat(pad)),
-        Span::styled(right, style),
-    ]);
-    frame.render_widget(Paragraph::new(line), area);
+    ];
+    spans.extend(right_spans);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn format_context(ctx: ContextInfo) -> Option<(String, Style)> {
+    match (ctx.used_tokens, ctx.window_tokens) {
+        (Some(used), Some(win)) if win > 0 => {
+            let pct = ((used as f64 / win as f64) * 100.0).round() as u64;
+            let style = if pct >= 90 {
+                Style::new().fg(Color::Red)
+            } else if pct >= 70 {
+                Style::new().fg(Color::Yellow)
+            } else {
+                dim()
+            };
+            Some((
+                format!("{}/{} ({pct}%)", fmt_tokens(used), fmt_tokens(win)),
+                style,
+            ))
+        }
+        (None, Some(win)) if win > 0 => Some((format!("0/{} (0%)", fmt_tokens(win)), dim())),
+        (Some(used), _) => Some((format!("{} ctx", fmt_tokens(used)), dim())),
+        _ => None,
+    }
+}
+
+fn fmt_tokens(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 10_000 {
+        format!("{}k", n / 1_000)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
 }
 
 /// A path with the home directory shortened to `~`.
@@ -408,5 +465,38 @@ mod tests {
         // Tiny terminal hides the popup cleanly without panicking.
         let mut tiny = Terminal::new(TestBackend::new(20, 4)).unwrap();
         tiny.draw(|f| draw(f, &mut app)).unwrap();
+    }
+
+    #[test]
+    fn header_renders_thinking_and_context_metadata() {
+        let mut app = App::new();
+        app.apply(runes_protocol::ui::Event::Hello(
+            runes_protocol::ui::Hello {
+                session_id: "abc".into(),
+                session_path: "/tmp/abc.jsonl".into(),
+                model: "openrouter/free".into(),
+                thinking: ThinkingLevel::High,
+                thinking_levels: vec![],
+                context: ContextInfo {
+                    used_tokens: Some(12_800),
+                    window_tokens: Some(128_000),
+                },
+                cwd: "/tmp".into(),
+                protocol: 1,
+                commands: vec![],
+                tools: vec![],
+            },
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 10)).unwrap();
+        term.draw(|f| draw(f, &mut app)).unwrap();
+        let screen: String = term
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(screen.contains("think:high"), "{screen}");
+        assert!(screen.contains("12k/128k (10%)"), "{screen}");
     }
 }

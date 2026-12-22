@@ -1,7 +1,7 @@
 //! Convert runes messages to stateless Responses API input and completed output back to tool calls.
 
 use runes_protocol::{
-    provider::{Completion, Request, Usage},
+    provider::{Completion, Request, ThinkingLevel, Usage},
     Function, Role, ToolCall,
 };
 use serde_json::{json, Value};
@@ -66,10 +66,18 @@ pub fn body(request: Request) -> Result<Value> {
             }
         }
     }
-    Ok(
-        json!({"model":request.model, "input":input, "instructions":instructions.join("\n\n"),
-        "store":false, "stream":true, "include":["reasoning.encrypted_content"]}),
-    )
+    let mut body = json!({"model":request.model, "input":input, "instructions":instructions.join("\n\n"),
+        "store":false, "stream":true, "include":["reasoning.encrypted_content"]});
+    match request.thinking {
+        Some(ThinkingLevel::Off) => {
+            body["reasoning"] = json!({"effort": "none"});
+        }
+        Some(ThinkingLevel::Default) | None => {}
+        Some(level) => {
+            body["reasoning"] = json!({"effort": level.as_str()});
+        }
+    }
+    Ok(body)
 }
 
 fn tool(item: &Value) -> Result<ToolCall> {
