@@ -29,6 +29,7 @@ const TUI_COMMANDS: &[(&str, Option<&str>, &str)] = &[
     ("help", None, "Show commands and keys"),
     ("tools", None, "List available tools"),
     ("session", None, "Show session id and log path"),
+    ("config", None, "Toggle UI settings (show thinking, etc.)"),
 ];
 
 const FALLBACK_ENGINE_COMMANDS: &[(&str, Option<&str>, &str)] = &[

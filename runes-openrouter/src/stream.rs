@@ -79,6 +79,7 @@ mod tests {
             let done = stream
                 .feed(&[*b], &mut |e| match e {
                     Update::Text(s) => text.push_str(s),
+                    Update::Thinking(_) => panic!("no reasoning in this fixture"),
                     Update::Progress => panic!("comment should not count as progress"),
                 })
                 .unwrap();

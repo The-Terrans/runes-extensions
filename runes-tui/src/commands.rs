@@ -10,6 +10,7 @@ pub enum Slash {
     Help,
     Tools,
     Session,
+    Config,
     Clear,
     /// `/compact [focus]`, with the focus text (empty if none).
     Compact(String),
@@ -34,6 +35,7 @@ pub fn parse(line: &str) -> Option<Slash> {
         "help" => Slash::Help,
         "tools" => Slash::Tools,
         "session" => Slash::Session,
+        "config" => Slash::Config,
         "clear" => Slash::Clear,
         "compact" => Slash::Compact(args(line).to_string()),
         other => Slash::Unknown(other.to_string()),
@@ -81,8 +83,8 @@ runes starts it: run `runes --ui runes-tui`, or set { \"ui\": [\"runes-tui\"] } 
 ~/.runes/config.json and run `runes`. runes options (-m, -r, -c, -C) go to runes.
 
 commands:
-  /help  /tools  /session    shown here, by runes-tui
-  /<name> [args]             a command from runes or an extension; /help lists them
+  /help  /tools  /session  /config   shown here, by runes-tui
+  /<name> [args]                     a command from runes or an extension; /help lists them
 
 keys:
   Enter          send

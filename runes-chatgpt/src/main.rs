@@ -97,6 +97,13 @@ impl Provider {
                             text: text.into()
                         }),
                     ),
+                    Update::Thinking(text) => notify(
+                        "provider/thinking",
+                        json!(Text {
+                            id,
+                            text: text.into()
+                        }),
+                    ),
                 })
                 .await?;
                 Ok(json!(completion))

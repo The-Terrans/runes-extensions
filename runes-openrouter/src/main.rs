@@ -115,6 +115,13 @@ impl Provider {
                             text: text.into(),
                         },
                     )),
+                    Update::Thinking(text) => send(rpc::notification(
+                        "provider/thinking",
+                        Text {
+                            id,
+                            text: text.into(),
+                        },
+                    )),
                     Update::Progress => {
                         send(rpc::notification("provider/progress", json!({"id":id})))
                     }

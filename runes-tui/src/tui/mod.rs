@@ -24,6 +24,7 @@ use tokio::sync::mpsc;
 
 use crate::client::{Client, Incoming};
 use crate::commands::{self, Slash};
+use crate::config::{self, UiConfig};
 use app::{Action, App, Entry};
 
 /// How long quitting waits for runes to stop the turn and hang up.
@@ -33,6 +34,7 @@ const TICK: Duration = Duration::from_millis(250);
 
 pub async fn run(client: Client, incoming: mpsc::UnboundedReceiver<Incoming>) -> Result<()> {
     let mut app = App::new();
+    app.show_thinking = config::load(&config::path()).show_thinking;
     // Installs a panic hook that restores the terminal, so a crash never leaves it raw.
     let mut terminal = ratatui::try_init()?;
     let _ = execute!(stdout(), EnableBracketedPaste);
@@ -173,6 +175,16 @@ impl Loop {
                 self.send(method::COMMAND, json!({ "name": name, "args": args }), kind);
             }
             Action::Answer { id, reply } => self.client.answer(id, reply),
+            Action::SaveConfig => {
+                let path = config::path();
+                let cfg = UiConfig {
+                    show_thinking: app.show_thinking,
+                };
+                if let Err(e) = config::save(&path, &cfg) {
+                    app.entries
+                        .push(Entry::Error(format!("could not save config: {e:#}")));
+                }
+            }
             Action::Cancel => {
                 self.send(method::CANCEL, json!({}), Sent::Other);
                 app.flash = Some("stopping…".into());
@@ -208,6 +220,7 @@ impl Loop {
                         )));
                     }
                 }
+                Slash::Config => app.open_config_menu(),
                 Slash::Clear => self.send(method::COMMAND, json!({ "name": "clear" }), Sent::Clear),
                 Slash::Compact(focus) => {
                     let line = if focus.is_empty() {

@@ -77,6 +77,7 @@ pub struct Reply {
 
 pub enum Update<'a> {
     Text(&'a str),
+    Thinking(&'a str),
     Progress,
 }
 
@@ -117,8 +118,12 @@ impl Reply {
             self.has_text = true;
             send(Update::Text(text));
         }
-        if delta["reasoning"].as_str().is_some_and(|s| !s.is_empty()) {
-            send(Update::Progress);
+        if let Some(thinking) = delta["reasoning"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| delta["reasoning_content"].as_str().filter(|s| !s.is_empty()))
+        {
+            send(Update::Thinking(thinking));
         }
         if let Some(details) = delta
             .get_mut("reasoning_details")

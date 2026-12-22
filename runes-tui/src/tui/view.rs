@@ -27,6 +27,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.pending.front().map(|q| &q.request),
         Some(Question::Select { .. })
     );
+    let configuring = !selecting && app.config_menu.is_some();
     let input_width = (area.width as usize).saturating_sub(width(PROMPT)).max(1);
     let (input_lines, (cur_row, cur_col)) =
         wrap_cursor(app.editor.text(), app.editor.cursor(), input_width);
@@ -35,10 +36,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let max_rows = (area.height as usize).saturating_sub(5).clamp(1, 10);
         let visible = q.filtered_options().len().clamp(1, max_rows);
         (visible + 2) as u16
+    } else if configuring {
+        (app.config_rows().len().clamp(1, 8) + 2) as u16
     } else {
         input_lines.len().clamp(1, MAX_INPUT_ROWS) as u16 + 1
     };
-    let popup_height = if selecting {
+    let popup_height = if selecting || configuring {
         0
     } else {
         app.completion
@@ -76,6 +79,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     if selecting {
         draw_select(frame, bottom, app.pending.front().unwrap());
+    } else if configuring {
+        draw_config_menu(frame, bottom, app);
     } else {
         let rows = (bottom_height as usize).saturating_sub(1).max(1);
         // Input box: a rule on top, then the text. Scroll it so the cursor stays visible.
@@ -156,6 +161,54 @@ fn draw_completion(frame: &mut Frame, area: Rect, popup: &Popup) {
             Line::from(spans)
         })
         .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn draw_config_menu(frame: &mut Frame, area: Rect, app: &App) {
+    let Some(menu) = app.config_menu else {
+        return;
+    };
+    let rows = app.config_rows();
+    let block = Block::new()
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+    let cols = inner.width as usize;
+    let mut lines = vec![Line::styled(
+        clip("TUI config (~/.runes/config.json)", cols),
+        Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+    )];
+    let key_width = rows.iter().map(|r| width(r.key)).max().unwrap_or(0);
+    for (i, row) in rows.iter().enumerate() {
+        let selected = i == menu.selected;
+        let lead = if selected { PROMPT } else { "  " };
+        let key_style = if selected {
+            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        let (pill, pill_style) = if row.enabled {
+            ("[on] ", Style::new().fg(Color::Green).add_modifier(Modifier::BOLD))
+        } else {
+            ("[off]", dim())
+        };
+        let pad = key_width.saturating_sub(width(row.key)) + 2;
+        let mut spans = vec![
+            Span::styled(format!("{lead}{}", row.key), key_style),
+            Span::raw(" ".repeat(pad)),
+            Span::styled(pill, pill_style),
+        ];
+        let used = width(lead) + width(row.key) + pad + width(pill) + 2;
+        if cols > used + 4 {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(clip(row.description, cols - used), dim()));
+        }
+        lines.push(Line::from(spans));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -304,7 +357,7 @@ fn short_path(path: &str) -> String {
 }
 
 fn draw_transcript(frame: &mut Frame, area: Rect, app: &mut App) {
-    let lines = transcript_lines(&app.entries, area.width as usize);
+    let lines = transcript_lines(&app.entries, area.width as usize, app.show_thinking);
     let height = area.height as usize;
     let bottom = lines.len().saturating_sub(height);
 
@@ -338,6 +391,12 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
         frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
         return;
     }
+    if app.config_menu.is_some() {
+        let text = clip(" Enter/Space toggle · ↑↓ choose · Esc close", area.width as usize);
+        let style = Style::new().fg(Color::Cyan);
+        frame.render_widget(Paragraph::new(Span::styled(text, style)), area);
+        return;
+    }
     if let Some(flash) = &app.flash {
         let text = clip(&format!(" {flash}"), area.width as usize);
         let style = Style::new().fg(Color::Yellow);
@@ -366,7 +425,11 @@ fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Turn the transcript into wrapped, styled lines for a given width.
-pub fn transcript_lines(entries: &[Entry], cols: usize) -> Vec<Line<'static>> {
+pub fn transcript_lines(
+    entries: &[Entry],
+    cols: usize,
+    show_thinking: bool,
+) -> Vec<Line<'static>> {
     let cols = cols.max(4);
     let mut out: Vec<Line<'static>> = Vec::new();
 
@@ -386,6 +449,17 @@ pub fn transcript_lines(entries: &[Entry], cols: usize) -> Vec<Line<'static>> {
                         ),
                         Span::styled(l, bold),
                     ]));
+                }
+            }
+            Entry::Thinking(text) => {
+                if !show_thinking || text.trim().is_empty() {
+                    continue;
+                }
+                let style = Style::new()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::ITALIC);
+                for l in wrap(text.trim_end(), cols - 2) {
+                    out.push(Line::styled(format!("│ {l}"), style));
                 }
             }
             Entry::Assistant(text) => {
@@ -498,5 +572,35 @@ mod tests {
             .collect();
         assert!(screen.contains("think:high"), "{screen}");
         assert!(screen.contains("12k/128k (10%)"), "{screen}");
+    }
+
+    #[test]
+    fn config_menu_renders_and_toggles_thinking_visibility_live() {
+        let mut app = App::new();
+        app.entries.push(Entry::Thinking("secret plan".into()));
+        app.entries.push(Entry::Assistant("final answer".into()));
+        app.open_config_menu();
+
+        let render = |app: &mut App| -> String {
+            let mut term = Terminal::new(TestBackend::new(80, 12)).unwrap();
+            term.draw(|f| draw(f, app)).unwrap();
+            term.backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect()
+        };
+
+        let shown = render(&mut app);
+        assert!(shown.contains("secret plan"), "{shown}");
+        assert!(shown.contains("show_thinking"), "{shown}");
+        assert!(shown.contains("[on]"), "{shown}");
+
+        app.show_thinking = false;
+        let hidden = render(&mut app);
+        assert!(!hidden.contains("secret plan"), "{hidden}");
+        assert!(hidden.contains("final answer"), "{hidden}");
+        assert!(hidden.contains("[off]"), "{hidden}");
     }
 }

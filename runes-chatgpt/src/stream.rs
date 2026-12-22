@@ -11,6 +11,7 @@ const MAX_EVENT: usize = 16 * 1024 * 1024;
 
 pub enum Update<'a> {
     Text(&'a str),
+    Thinking(&'a str),
     Progress,
 }
 
@@ -83,7 +84,12 @@ impl Stream {
                 self.items.push(event["item"].take());
                 send(Update::Progress);
             }
-            "response.function_call_arguments.delta" | "response.reasoning_summary_text.delta" => {
+            "response.reasoning_summary_text.delta" => {
+                if let Some(delta) = event["delta"].as_str().filter(|s| !s.is_empty()) {
+                    send(Update::Thinking(delta));
+                }
+            }
+            "response.function_call_arguments.delta" => {
                 if event["delta"].as_str().is_some_and(|s| !s.is_empty()) {
                     send(Update::Progress);
                 }

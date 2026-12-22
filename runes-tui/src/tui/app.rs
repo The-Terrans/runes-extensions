@@ -20,6 +20,7 @@ use crate::commands::{self, Slash};
 
 pub enum Entry {
     User(String),
+    Thinking(String),
     Assistant(String),
     Tool {
         id: String,
@@ -59,6 +60,20 @@ pub enum Action {
         id: u64,
         reply: Answer,
     },
+    /// Persist updated UI settings (e.g. `show_thinking`) to `~/.runes/config.json`.
+    SaveConfig,
+}
+
+/// Interactive `/config` toggle menu state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConfigMenu {
+    pub selected: usize,
+}
+
+pub struct ConfigRow {
+    pub key: &'static str,
+    pub description: &'static str,
+    pub enabled: bool,
 }
 
 /// What an extension asks the user, from `ui/confirm` or `ui/select`.
@@ -138,6 +153,10 @@ pub struct App {
     /// Set by `Esc` while the popup is open; cleared on the next text edit or `Tab`.
     completion_dismissed: bool,
     file_cache: complete::FileCache,
+    /// Whether streamed model thinking blocks are displayed in the transcript.
+    pub show_thinking: bool,
+    /// Interactive `/config` toggle panel, when open.
+    pub config_menu: Option<ConfigMenu>,
 }
 
 impl App {
@@ -162,7 +181,22 @@ impl App {
             completion: None,
             completion_dismissed: false,
             file_cache: complete::FileCache::default(),
+            show_thinking: true,
+            config_menu: None,
         }
+    }
+
+    pub fn open_config_menu(&mut self) {
+        self.completion = None;
+        self.config_menu = Some(ConfigMenu { selected: 0 });
+    }
+
+    pub fn config_rows(&self) -> Vec<ConfigRow> {
+        vec![ConfigRow {
+            key: "show_thinking",
+            description: "Show model thinking text in the transcript",
+            enabled: self.show_thinking,
+        }]
     }
 
     /// Rebuild the visible transcript from a resumed session.
@@ -238,6 +272,13 @@ impl App {
                     _ => self.entries.push(Entry::Assistant(t)),
                 }
             }
+            Event::Thinking { text } => {
+                let t = sanitize(&text);
+                match self.entries.last_mut() {
+                    Some(Entry::Thinking(text)) => text.push_str(&t),
+                    _ => self.entries.push(Entry::Thinking(t)),
+                }
+            }
             Event::ToolStart { id, name, args } => self.entries.push(Entry::Tool {
                 id,
                 label: tool_label(&name, &args.to_string()),
@@ -298,6 +339,9 @@ impl App {
         let age = Duration::from_millis(now_ms().saturating_sub(r.started_ts));
         self.busy = Some(Instant::now().checked_sub(age).unwrap_or_else(Instant::now));
         self.entries.push(Entry::User(sanitize(&r.prompt)));
+        if !r.thinking.is_empty() {
+            self.entries.push(Entry::Thinking(sanitize(&r.thinking)));
+        }
         if !r.text.is_empty() {
             self.entries.push(Entry::Assistant(sanitize(&r.text)));
         }
@@ -386,6 +430,9 @@ impl App {
     pub fn key(&mut self, key: KeyEvent) -> Action {
         self.flash = None;
         if let Some(action) = self.question_key(key) {
+            return action;
+        }
+        if let Some(action) = self.config_key(key) {
             return action;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -697,6 +744,36 @@ impl App {
         Some(Action::Answer { id: q.id, reply })
     }
 
+    fn config_key(&mut self, key: KeyEvent) -> Option<Action> {
+        let menu = self.config_menu.as_mut()?;
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+        let count = 1usize;
+        match key.code {
+            KeyCode::Up => {
+                menu.selected = menu.selected.saturating_sub(1);
+                Some(Action::None)
+            }
+            KeyCode::Down => {
+                menu.selected = (menu.selected + 1).min(count.saturating_sub(1));
+                Some(Action::None)
+            }
+            KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => {
+                let selected = menu.selected;
+                if selected == 0 {
+                    self.show_thinking = !self.show_thinking;
+                }
+                Some(Action::SaveConfig)
+            }
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.config_menu = None;
+                Some(Action::None)
+            }
+            _ => Some(Action::None),
+        }
+    }
+
     fn page(&self) -> usize {
         self.scroll.height.saturating_sub(2).max(1)
     }
@@ -938,6 +1015,7 @@ mod tests {
                 prompt: "now".into(),
                 started_ts: now_ms() - 5_000,
                 text: "half a rep".into(),
+                thinking: String::new(),
                 tools: vec![RunningTool {
                     id: "c1".into(),
                     name: "bash".into(),
@@ -1241,5 +1319,35 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn thinking_events_coalesce_and_config_menu_toggles_show_thinking() {
+        let mut app = App::new();
+        assert!(app.show_thinking);
+
+        app.apply(Event::Thinking {
+            text: "step 1 ".into(),
+        });
+        app.apply(Event::Thinking {
+            text: "step 2".into(),
+        });
+        app.apply(Event::Text {
+            text: "answer".into(),
+        });
+        assert!(matches!(&app.entries[0], Entry::Thinking(t) if t == "step 1 step 2"));
+        assert!(matches!(&app.entries[1], Entry::Assistant(t) if t == "answer"));
+
+        type_str(&mut app, "/config");
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::Slash(Slash::Config));
+
+        app.open_config_menu();
+        assert!(app.config_menu.is_some());
+        assert_eq!(press(&mut app, KeyCode::Enter), Action::SaveConfig);
+        assert!(!app.show_thinking);
+        assert_eq!(press(&mut app, KeyCode::Char(' ')), Action::SaveConfig);
+        assert!(app.show_thinking);
+        assert_eq!(press(&mut app, KeyCode::Esc), Action::None);
+        assert!(app.config_menu.is_none());
     }
 }

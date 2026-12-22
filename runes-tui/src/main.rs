@@ -3,6 +3,7 @@
 
 mod client;
 mod commands;
+mod config;
 mod tui;
 
 use anyhow::{Context, Result};
